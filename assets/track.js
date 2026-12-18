@@ -53,6 +53,7 @@
     'aclanthology.org/2026.silkroadnlp-1.11': 'PersianPunc',
     'aclanthology.org/2026.silkroadnlp-1.9': 'SilkRoadNLP-1.9',
     'ieeexplore.ieee.org/document/10025253': 'Social-Robots',
+    'openreview.net/forum?id=IyKI5plLMw': 'Synthetic-Speech',
   };
   const PAPER_SITES = { 'arxiv.org': 'arxiv', 'aclanthology.org': 'acl-anthology', 'ieeexplore.ieee.org': 'ieee', 'doi.org': 'doi', 'openreview.net': 'openreview' };
   const MY_SCHOLAR = 'xE5G7NIAAAAJ';
@@ -93,7 +94,8 @@
     if (host.endsWith('linkedin.com')) return ['profile/linkedin', 'LinkedIn profile'];
     if (host === 'arxiv.org' && parts[0] === 'a') return ['profile/arxiv', 'arXiv author page'];
     if (PAPER_SITES[host]) {
-      const name = PAPERS[host + path];
+      const id = host === 'openreview.net' ? u.searchParams.get('id') : '';
+      const name = PAPERS[host + path + (id ? '?id=' + id : '')];
       return name
         ? ['paper/' + name + '/' + PAPER_SITES[host], 'Paper: ' + name + ' (' + PAPER_SITES[host] + ')']
         : ['paper/' + host + path, 'Paper: ' + host + path];
