@@ -855,12 +855,14 @@ const send=m=>{try{if(NET.conn&&NET.conn.open)NET.conn.send(m)}catch{}};
 function netClose(){const p=NET.peer,c=NET.conn,rs=NET.relays;if(c&&c.relay)c.close();NET.role=null;NET.conn=null;NET.peer=null;NET.snap=null;NET.them=null;NET.away=false;NET.ready=false;NET.relays=[];NET.start=null;clearInterval(NET.tm);NETQ=null;setTimeout(()=>rs.forEach(x=>x.kill()),300);try{p&&p.destroy()}catch{}}
 /* Backup route when two networks cannot reach each other directly: key presses and picture state pass through free public
    MQTT relays over secure WebSockets. Only game data is sent, never anything about the players. */
-const BROKERS=['wss://broker.hivemq.com:8884/mqtt','wss://broker.emqx.io:8084/mqtt'],PCFG={config:{iceServers:[{urls:['stun:stun.l.google.com:19302','stun:stun.cloudflare.com:3478']}]}},TOP='meydan-pahlevan/v3/',rid=()=>Math.random().toString(36).slice(2,12);
+/* Newest version check: a saved old copy of the page reloads itself. */
+const VER='6';if(location.hostname.endsWith('github.io'))fetch('v.txt?'+Date.now(),{cache:'no-store'}).then(q=>q.ok?q.text():'').then(t=>{t=t.trim();if(/^\d+$/.test(t)&&+t>+VER&&!NET.role&&(!G.mode||G.mode==='menu')&&!location.search.includes('v='+t))location.replace(location.pathname+'?v='+t+location.hash)}).catch(()=>{});
+const BROKERS=['wss://broker.hivemq.com:8884/mqtt','wss://public.cloud.shiftr.io','wss://broker.emqx.io:8084/mqtt'],PCFG={config:{iceServers:[{urls:['stun:stun.l.google.com:19302','stun:stun.cloudflare.com:3478']}]}},TOP='meydan-pahlevan/v3/',rid=()=>Math.random().toString(36).slice(2,12);
 class Relay{constructor(url,topic,onmsg){Object.assign(this,{url,topic,onmsg,open:false,dead:false,buf:new Uint8Array(0)});this.go()}
  str(s){const b=new TextEncoder().encode(s);return[b.length>>8,b.length&255,...b]}
  pkt(h,body){let n=body.length;const L=[];do{let d=n%128;n=n>>7;if(n)d|=128;L.push(d)}while(n);const o=new Uint8Array(1+L.length+body.length);o[0]=h;o.set(L,1);o.set(body,1+L.length);try{this.ws.readyState===1&&this.ws.send(o)}catch{}}
  go(){if(this.dead)return;let w;try{w=this.ws=new WebSocket(this.url,'mqtt')}catch{return}w.binaryType='arraybuffer';this.buf=new Uint8Array(0);
-  w.onopen=()=>this.pkt(16,[...this.str('MQTT'),4,2,0,60,...this.str('md'+rid())]);
+  const pub=this.url.includes('shiftr')?[...this.str('public'),...this.str('public')]:[];w.onopen=()=>this.pkt(16,[...this.str('MQTT'),4,pub.length?194:2,0,60,...this.str('md'+rid()),...pub]);
   w.onmessage=e=>{const a=new Uint8Array(e.data),b=new Uint8Array(this.buf.length+a.length);b.set(this.buf);b.set(a,this.buf.length);this.buf=b;this.read()};
   w.onclose=()=>{clearInterval(this.ka);this.open=false;if(!this.dead)setTimeout(()=>{if(this.ws===w)this.go()},1500)};w.onerror=()=>{}}
  read(){for(;;){const b=this.buf;let n=0,sh=0,i=1;for(;;){if(i>=b.length)return;const d=b[i++];n|=(d&127)<<sh;sh+=7;if(!(d&128))break;if(sh>21){this.ws.close();return}}if(b.length<i+n)return;const h=b[0]>>4,q=b.slice(i,i+n);this.buf=b.slice(i+n);
@@ -882,25 +884,27 @@ const enDigits=s=>s.replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).rep
 function askCode(){panel('کد اتاق','<p><input id="code" inputmode="numeric" maxlength="5" autocomplete="off" aria-label="کد پنج رقمی اتاق" placeholder="۱۲۳۴۵"></p>',[['ورود',()=>{const c=enDigits($('#code').value);/^\d{5}$/.test(c)?pickMe('ورود به اتاق',()=>join(c)):askCode()}],['بازگشت',online]]);$('#code').focus()}
 const wait=(t,s)=>panel(t,`<p>${s}</p>`,[['لغو',menu]]);
 const link=()=>(location.protocol.startsWith('http')?location.origin+location.pathname:SITE)+'#'+NET.code;
-function room(msg='این لینک را برای رفیقت بفرست و این صفحه را باز نگه دار.'){panel('اتاق آماده است',`<p>${msg}</p><p class="big">${fa(NET.code)}</p><p class="lnk">${link()}</p>`,[['کپی لینک',async()=>{let ok=true;try{await navigator.clipboard.writeText(link())}catch{ok=false}if(NET.role==='host'&&!NET.them)room(ok?'لینک کپی شد! حالا برای رفیقت بفرست.':'کپی نشد؛ لینک پایین را خودت انتخاب و کپی کن.')}],...(navigator.share?[['فرستادن',async()=>{try{await navigator.share({title:'میدان',text:'بیا کشتی بگیریم! بازنده شام می‌ده.',url:link()})}catch{}if(NET.role==='host'&&!NET.them)room()}]]:[]),['لغو',menu]])}
-const netFail=e=>{const k=e&&e.type;lost(k==='peer-unavailable'?'این اتاق پیدا نشد. شاید رفیقت صفحه را بسته باشد.':'وصل نشد. اینترنت را بررسی کن؛ بعضی شبکه‌ها یا فیلترشکن‌ها جلوی اتصال را می‌گیرند.')};
+function room(msg='این لینک را برای رفیقت بفرست و این صفحه را باز نگه دار.'){panel('اتاق آماده است',`<p>${msg}</p><p class="big">${fa(NET.code)}</p><p class="lnk">${link()}</p><p style="font-size:.7em;opacity:.6">نسخه‌ی ${fa(VER)}</p>`,[['کپی لینک',async()=>{let ok=true;try{await navigator.clipboard.writeText(link())}catch{ok=false}if(NET.role==='host'&&!NET.them)room(ok?'لینک کپی شد! حالا برای رفیقت بفرست.':'کپی نشد؛ لینک پایین را خودت انتخاب و کپی کن.')}],...(navigator.share?[['فرستادن',async()=>{try{await navigator.share({title:'میدان',text:'بیا کشتی بگیریم! بازنده شام می‌ده.',url:link()})}catch{}if(NET.role==='host'&&!NET.them)room()}]]:[]),['لغو',menu]])}
+const diag=()=>`${VER}-${NET.peer&&NET.peer.open?1:0}${NET.relays.map(x=>x.open?1:0).join('')}${NET.dc||0}`;
+const netFail=e=>{const k=e&&e.type,d=diag();lost((k==='peer-unavailable'?'این اتاق پیدا نشد. شاید رفیقت صفحه را بسته باشد.':'وصل نشد. اینترنت را بررسی کن؛ بعضی شبکه‌ها یا فیلترشکن‌ها جلوی اتصال را می‌گیرند.')+`<br><small>کد خطا: <bdi dir="ltr">${d}</bdi></small>`)};
 function accept(c,j){const old=NET.conn;if(old&&old!==c&&old.open&&old.metadata?.k!==c.metadata?.k){c.send({t:'full'});setTimeout(()=>c.close(),500);return false}
  NET.them=null;NET.away=false;NET.conn=c;if(old&&old!==c)try{old.close()}catch{}
  wire(c,m=>{
-  if(m.t==='hello'&&ALL.includes(m.c)&&!NET.them){NET.them=m.c;startOnline()}
+  if(m.t==='hello'&&ALL.includes(m.c)){if(!NET.them){NET.them=m.c;startOnline()}else if(NET.start&&!c.got)send(NET.start)}
+  else if(m.t==='ok')c.got=true;
   else if(m.t==='k'&&KEYS.includes(m.k)&&G.mode==='fight')press(1,m.k,!!m.d);
   else if(m.t==='rel'){const n=IN[1];n.l=n.r=n.u=n.d=n.g=0}
   else if(m.t==='again'&&G.phase==='over'&&G.panel)startOnline()});if(document.hidden)send({t:'away',v:true});return true}
-async function host(tries=0){netClose();NET.role='host';wait('یک لحظه...','داریم اتاق را آب و جارو می‌کنیم...');
+async function host(tries=0){netClose();NET.role='host';NET.dc=0;wait('یک لحظه...','داریم اتاق را آب و جارو می‌کنیم...');
  const code=NET.code=String(10000+crypto.getRandomValues(new Uint32Array(1))[0]%90000),mine=()=>NET.role==='host'&&NET.code===code,ready=()=>{if(mine()&&!NET.ready){NET.ready=true;room()}};
  NET.relays=BROKERS.map(u=>{const R=new Relay(u,TOP+code+'/h',(e,R)=>{if(!mine()||typeof e.k!=='string'||typeof e.j!=='string'||e.k.length>40||!e.m||typeof e.m!=='object')return;const c=NET.conn,to=TOP+code+'/'+e.k;
-   if(e.m.t==='hello'){if(c&&c.relay&&c.open&&c.metadata.j===e.j){if(c.relay===R&&NET.start&&!c.got)c.send(NET.start);return}const n=relayConn(R,to,e.k,e.j);if(accept(n))n.emit('data',e.m)}
-   else if(c&&c.relay===R&&c.metadata.j===e.j){c.got=true;c.emit('data',e.m)}});R.onready=ready;return R});
+   if(e.m.t==='hello'){if(c&&c.relay&&c.open&&c.metadata.j===e.j){if(c.relay===R)c.emit('data',e.m);return}const n=relayConn(R,to,e.k,e.j);if(accept(n))n.emit('data',e.m)}
+   else if(c&&c.relay===R&&c.metadata.j===e.j)c.emit('data',e.m)});R.onready=ready;return R});
  setTimeout(()=>{if(mine()&&!NET.ready)netFail()},15000);
  try{await loadPeer()}catch{return}if(!mine())return;const p=NET.peer=new Peer(PRE+code,PCFG);
  p.on('open',()=>{if(NET.peer!==p)return;p.wasOpen=true;ready()});p.on('error',e=>{if(NET.peer===p&&e.type==='unavailable-id'&&!p.wasOpen&&!NET.conn&&tries<4)host(tries+1)});
- p.on('connection',c=>c.on('open',()=>{if(NET.peer!==p)return;const o=NET.conn;if(o&&o.relay&&o.open&&o.metadata.j===c.metadata?.j){c.close();return}accept(c)}))}
-async function join(code){netClose();NET.role='guest';NET.code=code;const j=NET.j=rid(),mine=()=>NET.role==='guest'&&NET.j===j,t0=performance.now();let relayOn=false,rt=0,why;wait('در حال وصل شدن','داریم در اتاق رفیقت را می‌زنیم...');
+ p.on('connection',c=>c.on('open',()=>{NET.dc=1;if(NET.peer!==p)return;const o=NET.conn;if(o&&o.relay&&o.open&&o.metadata.j===c.metadata?.j){c.close();return}accept(c)}))}
+async function join(code){netClose();NET.role='guest';NET.code=code;const j=NET.j=rid(),mine=()=>NET.role==='guest'&&NET.j===j,t0=performance.now();let relayOn=false,rt=0,why;NET.dc=0;wait('در حال وصل شدن','داریم در اتاق رفیقت را می‌زنیم...');
  const got=m=>{
   if(m.t==='start'&&ALL.includes(m.a)&&ALL.includes(m.b)&&STG[m.st]){if(m.n===NET.sn&&G.mode==='fight')return;NET.sn=m.n;NET.snap=null;send({t:'ok'});hideAll();startFight({a:m.a,b:m.b,stage:m.st,two:true})}
   else if(m.t==='s'&&G.mode==='fight')takeSnap(m);
@@ -909,11 +913,12 @@ async function join(code){netClose();NET.role='guest';NET.code=code;const j=NET.
  NET.sn=null;
  NET.relays=BROKERS.map(u=>new Relay(u,TOP+code+'/'+ME,(e,R)=>{if(!mine()||e.j!==j||!e.m||typeof e.m!=='object')return;let c=NET.conn;if(!c){if(e.m.t==='bye')return;c=NET.conn=relayConn(R,TOP+code+'/h',ME,j);wire(c,got)}if(c.relay===R)c.emit('data',e.m)}));
  const goRelay=()=>{if(!mine()||relayOn||NET.conn)return;relayOn=true;rt=performance.now();wait('در حال وصل شدن','مستقیم نشد، داریم از یک راه دیگر وصل می‌شویم. رفیقت باید صفحه‌ی بازی را باز نگه دارد.')};
- NET.tm=setInterval(()=>{if(!mine())return;const dt=performance.now()-t0;if(NET.conn){if(NET.sn!==null||dt>40000)clearInterval(NET.tm);else if(NET.conn.relay)send({t:'hello',c:NET.me});return}
-  if(dt>5000)goRelay();if(relayOn)for(const[i,R]of NET.relays.entries())if(R.open&&(!i||performance.now()-rt>6000))R.pub(TOP+code+'/h',{k:ME,j,m:{t:'hello',c:NET.me}});if(dt>45000){clearInterval(NET.tm);netFail(why)}},1200);
+ NET.tm=setInterval(()=>{if(!mine())return;const dt=performance.now()-t0;if(NET.sn!==null){clearInterval(NET.tm);return}const c=NET.conn;
+  if(c&&!c.relay&&performance.now()-c.t0>5000){NET.conn=null;try{c.close()}catch{}}else if(c)send({t:'hello',c:NET.me});
+  if(dt>5000)goRelay();if(relayOn&&!NET.conn)for(const[i,R]of NET.relays.entries())if(R.open&&performance.now()-rt>=i*4000)R.pub(TOP+code+'/h',{k:ME,j,m:{t:'hello',c:NET.me}});if(dt>45000){clearInterval(NET.tm);netFail(why)}},1200);
  try{await loadPeer()}catch{goRelay();return}if(!mine())return;
  const p=NET.peer=new Peer(undefined,PCFG);p.on('error',e=>{if(NET.peer===p&&!NET.conn){why=e;goRelay()}});
- p.on('open',()=>{if(NET.peer!==p||p.used)return;p.used=1;const c=p.connect(PRE+code,{reliable:true,metadata:{k:ME,j}});c.on('open',()=>{if(!mine())return;if(relayOn||NET.conn){c.close();return}NET.conn=c;wire(c,got);send({t:'hello',c:NET.me})})})}
+ p.on('open',()=>{if(NET.peer!==p||p.used)return;p.used=1;const c=p.connect(PRE+code,{reliable:true,metadata:{k:ME,j}});c.on('open',()=>{if(!mine())return;if(relayOn||NET.conn){c.close();return}NET.dc=1;c.t0=performance.now();NET.conn=c;wire(c,got);send({t:'hello',c:NET.me})})})}
 function wire(c,fn){NET.last=performance.now();c.on('data',m=>{if(NET.conn!==c||!m||typeof m!=='object')return;NET.last=performance.now();if(m.t==='away'){NET.away=!!m.v;return}if(m.t==='bye')return lost('رفیقت رفت چایی بریزه.');fn(m)});c.on('close',()=>{if(NET.conn===c)lost('رفیقت رفت چایی بریزه.')})}
 setInterval(()=>{keepRoom();if(NET.conn&&NET.conn.open){send({t:'p'});if(performance.now()-NET.last>(NET.away?90000:25000))lost('خیلی وقته از رفیقت خبری نیست. لابد «پنج دقیقه دیگه» می‌رسه.')}},1000);
 function startOnline(){hideAll();const st=Math.random()*STG.length|0;NET.start={t:'start',a:NET.me,b:NET.them,st,n:rid()};if(NET.conn)NET.conn.got=false;send(NET.start);startFight({a:NET.me,b:NET.them,stage:st,two:true});NETQ=[]}
