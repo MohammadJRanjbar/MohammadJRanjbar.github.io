@@ -849,15 +849,32 @@ function momCheck(){ // nobody has landed a hit for a while: mother intervenes
  if(G.o.hint||G.phase!=='fight'||G.cine)return;if(++G.calm>540){G.calm=0;const v=G.f[Math.random()*2|0],s=rnd()<.5?-1:1;shots.push({o:opp(v),k:'slip',m:{dmg:3},x:v.x+s*300,y:-640,vx:-s*6.6,vy:11,l:0});G.toast(v,'دمپایی مادر!');A.whoosh(1)}}
 
 /* ---------- online play: the host runs the fight, the guest sends keys and receives the picture state ---------- */
-const SITE='https://mohammadjranjbar.github.io/meydan/',PRE='meydan-pahlevan-v2-',KEYS=['l','r','u','d','lp','hp','th','sp','fs','ds','su','ta','g'];
-const NET={role:null,peer:null,conn:null,me:'E',them:null,code:'',snap:null,last:0,n:0,away:false};
+const SITE='https://mohammadjranjbar.github.io/meydan/',PRE='meydan-pahlevan-v3-',KEYS=['l','r','u','d','lp','hp','th','sp','fs','ds','su','ta','g'];
+const NET={role:null,peer:null,conn:null,me:'E',them:null,code:'',snap:null,last:0,n:0,away:false,ready:false,relays:[],j:'',start:null};
 const send=m=>{try{if(NET.conn&&NET.conn.open)NET.conn.send(m)}catch{}};
-function netClose(){const p=NET.peer;NET.role=null;NET.conn=null;NET.peer=null;NET.snap=null;NET.away=false;NETQ=null;try{p&&p.destroy()}catch{}}
+function netClose(){const p=NET.peer,c=NET.conn,rs=NET.relays;if(c&&c.relay)c.close();NET.role=null;NET.conn=null;NET.peer=null;NET.snap=null;NET.them=null;NET.away=false;NET.ready=false;NET.relays=[];NET.start=null;clearInterval(NET.tm);NETQ=null;setTimeout(()=>rs.forEach(x=>x.kill()),300);try{p&&p.destroy()}catch{}}
+/* Backup route when two networks cannot reach each other directly: key presses and picture state pass through free public
+   MQTT relays over secure WebSockets. Only game data is sent, never anything about the players. */
+const BROKERS=['wss://broker.hivemq.com:8884/mqtt','wss://broker.emqx.io:8084/mqtt'],PCFG={config:{iceServers:[{urls:['stun:stun.l.google.com:19302','stun:stun.cloudflare.com:3478']}]}},TOP='meydan-pahlevan/v3/',rid=()=>Math.random().toString(36).slice(2,12);
+class Relay{constructor(url,topic,onmsg){Object.assign(this,{url,topic,onmsg,open:false,dead:false,buf:new Uint8Array(0)});this.go()}
+ str(s){const b=new TextEncoder().encode(s);return[b.length>>8,b.length&255,...b]}
+ pkt(h,body){let n=body.length;const L=[];do{let d=n%128;n=n>>7;if(n)d|=128;L.push(d)}while(n);const o=new Uint8Array(1+L.length+body.length);o[0]=h;o.set(L,1);o.set(body,1+L.length);try{this.ws.readyState===1&&this.ws.send(o)}catch{}}
+ go(){if(this.dead)return;let w;try{w=this.ws=new WebSocket(this.url,'mqtt')}catch{return}w.binaryType='arraybuffer';this.buf=new Uint8Array(0);
+  w.onopen=()=>this.pkt(16,[...this.str('MQTT'),4,2,0,60,...this.str('md'+rid())]);
+  w.onmessage=e=>{const a=new Uint8Array(e.data),b=new Uint8Array(this.buf.length+a.length);b.set(this.buf);b.set(a,this.buf.length);this.buf=b;this.read()};
+  w.onclose=()=>{clearInterval(this.ka);this.open=false;if(!this.dead)setTimeout(()=>{if(this.ws===w)this.go()},1500)};w.onerror=()=>{}}
+ read(){for(;;){const b=this.buf;let n=0,sh=0,i=1;for(;;){if(i>=b.length)return;const d=b[i++];n|=(d&127)<<sh;sh+=7;if(!(d&128))break;if(sh>21){this.ws.close();return}}if(b.length<i+n)return;const h=b[0]>>4,q=b.slice(i,i+n);this.buf=b.slice(i+n);
+   if(h===2&&q[1]===0){this.pkt(130,[0,1,...this.str(this.topic),0]);clearInterval(this.ka);this.ka=setInterval(()=>this.pkt(192,[]),25000)}
+   else if(h===9){this.open=true;this.onready&&this.onready()}
+   else if(h===3){const t=(q[0]<<8)+q[1];let m;try{m=JSON.parse(new TextDecoder().decode(q.slice(2+t)))}catch{continue}if(m&&typeof m==='object')this.onmsg(m,this)}}}
+ pub(topic,m){const a=this.str(topic),b=new TextEncoder().encode(JSON.stringify(m)),o=new Uint8Array(a.length+b.length);o.set(a);o.set(b,a.length);this.pkt(48,o)}
+ kill(){this.dead=true;clearInterval(this.ka);try{this.ws.close()}catch{}}}
+function relayConn(R,to,k,j){const H={data:[],close:[]};return{relay:R,open:true,metadata:{k,j},on(e,f){(H[e]||(H[e]=[])).push(f)},emit(e,m){for(const f of H[e]||[])f(m)},send(m){R.pub(to,{k,j,m})},close(){if(!this.open)return;this.send({t:'bye'});this.open=false}}}
 document.addEventListener('visibilitychange',()=>{send({t:'away',v:document.hidden});if(!document.hidden)keepRoom()});
-const keepRoom=()=>{const p=NET.peer;if(NET.role==='host'&&!NET.conn&&p&&p.disconnected&&!p.destroyed&&p.wasOpen)try{p.reconnect()}catch{}};
+const keepRoom=()=>{const p=NET.peer;if(NET.role==='host'&&p&&p.disconnected&&!p.destroyed&&p.wasOpen)try{p.reconnect()}catch{}};
 addEventListener('pagehide',()=>{send({t:'bye'});NET.peer&&NET.peer.destroy()});
 const ME=(()=>{const mk=()=>String(Math.random()).slice(2);try{return sessionStorage.meydanK||(sessionStorage.meydanK=mk())}catch{return mk()}})();
-function lost(msg){if(!NET.role)return;const p=NET.peer;if(NET.role==='host'&&p&&p.wasOpen&&!p.destroyed){const c=NET.conn;NET.conn=null;NET.them=null;NET.away=false;NETQ=null;try{c&&c.close()}catch{}G.mode='menu';menu(true);keepRoom();room(msg+' با همین لینک می‌تونه برگرده.');return}netClose();G.mode='menu';menu();panel('ارتباط قطع شد',`<p>${msg}</p>`,[['بازی آنلاین',online],['منوی اصلی',menu]])}
+function lost(msg){if(!NET.role)return;if(NET.role==='host'&&NET.ready){const c=NET.conn;NET.conn=null;NET.them=null;NET.start=null;NET.away=false;NETQ=null;try{c&&c.close()}catch{}G.mode='menu';menu(true);keepRoom();room(msg+' با همین لینک می‌تونه برگرده.');return}netClose();G.mode='menu';menu();panel('ارتباط قطع شد',`<p>${msg}</p>`,[['بازی آنلاین',online],['منوی اصلی',menu]])}
 function loadPeer(){return window.Peer?Promise.resolve():new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';s.integrity='sha384-nlUQ8ZqCbvStErob+biJNzSgltf6urV3VGqhfIfzhmg9RXmpeRm76ELw0pYnKlTR';s.crossOrigin='anonymous';s.onload=ok;s.onerror=()=>{s.remove();no(Error('load'))};document.head.append(s)})}
 const pickMe=(title,go)=>panel(title,'<p>پهلوانت را انتخاب کن.</p>',[...ALL.map(c=>[CH[c].name,()=>{NET.me=c;go()}]),['بازگشت',menu]]);
 function online(){netClose();panel('بازی آنلاین','<p>یکی اتاق می‌سازد و لینکش را برای رفیقش می‌فرستد. همین!</p>',[['ساختن اتاق',()=>pickMe('ساختن اتاق',host)],['کد دارم',askCode],['بازگشت',menu]])}
@@ -867,24 +884,39 @@ const wait=(t,s)=>panel(t,`<p>${s}</p>`,[['لغو',menu]]);
 const link=()=>(location.protocol.startsWith('http')?location.origin+location.pathname:SITE)+'#'+NET.code;
 function room(msg='این لینک را برای رفیقت بفرست و این صفحه را باز نگه دار.'){panel('اتاق آماده است',`<p>${msg}</p><p class="big">${fa(NET.code)}</p><p class="lnk">${link()}</p>`,[['کپی لینک',async()=>{let ok=true;try{await navigator.clipboard.writeText(link())}catch{ok=false}if(NET.role==='host'&&!NET.them)room(ok?'لینک کپی شد! حالا برای رفیقت بفرست.':'کپی نشد؛ لینک پایین را خودت انتخاب و کپی کن.')}],...(navigator.share?[['فرستادن',async()=>{try{await navigator.share({title:'میدان',text:'بیا کشتی بگیریم! بازنده شام می‌ده.',url:link()})}catch{}if(NET.role==='host'&&!NET.them)room()}]]:[]),['لغو',menu]])}
 const netFail=e=>{const k=e&&e.type;lost(k==='peer-unavailable'?'این اتاق پیدا نشد. شاید رفیقت صفحه را بسته باشد.':'وصل نشد. اینترنت را بررسی کن؛ بعضی شبکه‌ها یا فیلترشکن‌ها جلوی اتصال را می‌گیرند.')};
-async function host(tries=0){netClose();NET.role='host';NET.them=null;wait('یک لحظه...','داریم اتاق را آب و جارو می‌کنیم...');try{await loadPeer()}catch(e){return netFail(e)}if(NET.role!=='host')return;
- NET.code=String(10000+crypto.getRandomValues(new Uint32Array(1))[0]%90000);const p=NET.peer=new Peer(PRE+NET.code);
- p.on('open',()=>{if(NET.peer!==p||p.wasOpen)return;p.wasOpen=true;room()});p.on('error',e=>{if(NET.peer!==p||p.wasOpen)return;if(e.type==='unavailable-id'&&tries<4)host(tries+1);else if(!NET.them)netFail(e)});
- p.on('connection',c=>c.on('open',()=>{if(NET.peer!==p)return;const old=NET.conn;if(old&&old!==c){if(!old.open||old.metadata?.k===c.metadata?.k){NET.them=null;NET.away=false}else{c.send({t:'full'});setTimeout(()=>c.close(),500);return}}NET.conn=c;if(old&&old!==c)try{old.close()}catch{}wire(c,m=>{
+function accept(c,j){const old=NET.conn;if(old&&old!==c&&old.open&&old.metadata?.k!==c.metadata?.k){c.send({t:'full'});setTimeout(()=>c.close(),500);return false}
+ NET.them=null;NET.away=false;NET.conn=c;if(old&&old!==c)try{old.close()}catch{}
+ wire(c,m=>{
   if(m.t==='hello'&&ALL.includes(m.c)&&!NET.them){NET.them=m.c;startOnline()}
   else if(m.t==='k'&&KEYS.includes(m.k)&&G.mode==='fight')press(1,m.k,!!m.d);
   else if(m.t==='rel'){const n=IN[1];n.l=n.r=n.u=n.d=n.g=0}
-  else if(m.t==='again'&&G.phase==='over'&&G.panel)startOnline()});if(document.hidden)send({t:'away',v:true})}))}
-async function join(code){netClose();NET.role='guest';NET.code=code;wait('در حال وصل شدن','داریم در اتاق رفیقت را می‌زنیم...');try{await loadPeer()}catch(e){return netFail(e)}if(NET.role!=='guest')return;
- const p=NET.peer=new Peer();const to=setTimeout(()=>{if(NET.peer===p&&!NET.snap)netFail()},20000);p.on('error',e=>{if(NET.peer===p&&!NET.snap){clearTimeout(to);netFail(e)}});
- p.on('open',()=>{if(NET.peer!==p)return;const c=NET.conn=p.connect(PRE+code,{reliable:true,metadata:{k:ME}});c.on('open',()=>send({t:'hello',c:NET.me}));wire(c,m=>{
-  if(m.t==='start'&&ALL.includes(m.a)&&ALL.includes(m.b)&&STG[m.st]){clearTimeout(to);NET.snap=null;hideAll();startFight({a:m.a,b:m.b,stage:m.st,two:true})}
+  else if(m.t==='again'&&G.phase==='over'&&G.panel)startOnline()});if(document.hidden)send({t:'away',v:true});return true}
+async function host(tries=0){netClose();NET.role='host';wait('یک لحظه...','داریم اتاق را آب و جارو می‌کنیم...');
+ const code=NET.code=String(10000+crypto.getRandomValues(new Uint32Array(1))[0]%90000),mine=()=>NET.role==='host'&&NET.code===code,ready=()=>{if(mine()&&!NET.ready){NET.ready=true;room()}};
+ NET.relays=BROKERS.map(u=>{const R=new Relay(u,TOP+code+'/h',(e,R)=>{if(!mine()||typeof e.k!=='string'||typeof e.j!=='string'||e.k.length>40||!e.m||typeof e.m!=='object')return;const c=NET.conn,to=TOP+code+'/'+e.k;
+   if(e.m.t==='hello'){if(c&&c.relay&&c.open&&c.metadata.j===e.j){if(c.relay===R&&NET.start&&!c.got)c.send(NET.start);return}const n=relayConn(R,to,e.k,e.j);if(accept(n))n.emit('data',e.m)}
+   else if(c&&c.relay===R&&c.metadata.j===e.j){c.got=true;c.emit('data',e.m)}});R.onready=ready;return R});
+ setTimeout(()=>{if(mine()&&!NET.ready)netFail()},15000);
+ try{await loadPeer()}catch{return}if(!mine())return;const p=NET.peer=new Peer(PRE+code,PCFG);
+ p.on('open',()=>{if(NET.peer!==p)return;p.wasOpen=true;ready()});p.on('error',e=>{if(NET.peer===p&&e.type==='unavailable-id'&&!p.wasOpen&&!NET.conn&&tries<4)host(tries+1)});
+ p.on('connection',c=>c.on('open',()=>{if(NET.peer!==p)return;const o=NET.conn;if(o&&o.relay&&o.open&&o.metadata.j===c.metadata?.j){c.close();return}accept(c)}))}
+async function join(code){netClose();NET.role='guest';NET.code=code;const j=NET.j=rid(),mine=()=>NET.role==='guest'&&NET.j===j,t0=performance.now();let relayOn=false,rt=0,why;wait('در حال وصل شدن','داریم در اتاق رفیقت را می‌زنیم...');
+ const got=m=>{
+  if(m.t==='start'&&ALL.includes(m.a)&&ALL.includes(m.b)&&STG[m.st]){if(m.n===NET.sn&&G.mode==='fight')return;NET.sn=m.n;NET.snap=null;send({t:'ok'});hideAll();startFight({a:m.a,b:m.b,stage:m.st,two:true})}
   else if(m.t==='s'&&G.mode==='fight')takeSnap(m);
   else if(m.t==='end'&&G.f[m.w])netEnd(G.f[m.w]);
-  else if(m.t==='full'){clearTimeout(to);lost('این اتاق پر است. به رفیقت بگو یک اتاق تازه بسازد.')}})})}
+  else if(m.t==='full')lost('این اتاق پر است. به رفیقت بگو یک اتاق تازه بسازد.')};
+ NET.sn=null;
+ NET.relays=BROKERS.map(u=>new Relay(u,TOP+code+'/'+ME,(e,R)=>{if(!mine()||e.j!==j||!e.m||typeof e.m!=='object')return;let c=NET.conn;if(!c){if(e.m.t==='bye')return;c=NET.conn=relayConn(R,TOP+code+'/h',ME,j);wire(c,got)}if(c.relay===R)c.emit('data',e.m)}));
+ const goRelay=()=>{if(!mine()||relayOn||NET.conn)return;relayOn=true;rt=performance.now();wait('در حال وصل شدن','مستقیم نشد، داریم از یک راه دیگر وصل می‌شویم. رفیقت باید صفحه‌ی بازی را باز نگه دارد.')};
+ NET.tm=setInterval(()=>{if(!mine())return;const dt=performance.now()-t0;if(NET.conn){if(NET.sn!==null||dt>40000)clearInterval(NET.tm);else if(NET.conn.relay)send({t:'hello',c:NET.me});return}
+  if(dt>5000)goRelay();if(relayOn)for(const[i,R]of NET.relays.entries())if(R.open&&(!i||performance.now()-rt>6000))R.pub(TOP+code+'/h',{k:ME,j,m:{t:'hello',c:NET.me}});if(dt>45000){clearInterval(NET.tm);netFail(why)}},1200);
+ try{await loadPeer()}catch{goRelay();return}if(!mine())return;
+ const p=NET.peer=new Peer(undefined,PCFG);p.on('error',e=>{if(NET.peer===p&&!NET.conn){why=e;goRelay()}});
+ p.on('open',()=>{if(NET.peer!==p||p.used)return;p.used=1;const c=p.connect(PRE+code,{reliable:true,metadata:{k:ME,j}});c.on('open',()=>{if(!mine())return;if(relayOn||NET.conn){c.close();return}NET.conn=c;wire(c,got);send({t:'hello',c:NET.me})})})}
 function wire(c,fn){NET.last=performance.now();c.on('data',m=>{if(NET.conn!==c||!m||typeof m!=='object')return;NET.last=performance.now();if(m.t==='away'){NET.away=!!m.v;return}if(m.t==='bye')return lost('رفیقت رفت چایی بریزه.');fn(m)});c.on('close',()=>{if(NET.conn===c)lost('رفیقت رفت چایی بریزه.')})}
-setInterval(()=>{keepRoom();if(NET.conn&&NET.conn.open){send({t:'p'});if(performance.now()-NET.last>25000)lost('خیلی وقته از رفیقت خبری نیست. لابد «پنج دقیقه دیگه» می‌رسه.')}},1000);
-function startOnline(){hideAll();const st=Math.random()*STG.length|0;send({t:'start',a:NET.me,b:NET.them,st});startFight({a:NET.me,b:NET.them,stage:st,two:true});NETQ=[]}
+setInterval(()=>{keepRoom();if(NET.conn&&NET.conn.open){send({t:'p'});if(performance.now()-NET.last>(NET.away?90000:25000))lost('خیلی وقته از رفیقت خبری نیست. لابد «پنج دقیقه دیگه» می‌رسه.')}},1000);
+function startOnline(){hideAll();const st=Math.random()*STG.length|0;NET.start={t:'start',a:NET.me,b:NET.them,st,n:rid()};if(NET.conn)NET.conn.got=false;send(NET.start);startFight({a:NET.me,b:NET.them,stage:st,two:true});NETQ=[]}
 function netEnd(w){const mine=(w.i===0)===(NET.role==='host');panel(mine?'بردی، پهلوان!':'این بار نشد!',`<p>${mine?'شام با بازنده‌ست. تعارف هم نداریم!':'اشکالی نداره، بگو تعارف کردم!'}</p>`,[['دوباره',()=>{if(NET.role==='host')startOnline();else{wait('یک لحظه...','منتظر رفیقت هستیم.');send({t:'again'})}}],['منوی اصلی',menu]])}
 function netKey(k,dn){if(NET.role==='guest')send({t:'k',k,d:dn?1:0});else press(0,k,dn)}
 const PK=['t','h','n0','n1','f0','f1','l0','l1','m0','m1','rot','w','px','e','pN','pF'],FK=['x','y','vx','face','hp','lag','meter','st','t','flash','spinA','combo','wins','chain'],r1=v=>typeof v==='number'?Math.round(v*10)/10:v;
@@ -892,7 +924,7 @@ function sendSnap(){send({t:'s',f:G.f.map(f=>[FK.map(k=>r1(f[k])),PK.map(k=>r1(f
 function takeSnap(m){try{const first=!NET.snap;NET.snap=m;m.f.forEach(([v,p,mk,hd],i)=>{const f=G.f[i];FK.forEach((k,j)=>{if(first||(k!=='x'&&k!=='y'))f[k]=v[j]});f.mk=mk;f.mv=mk?(M[f.id][mk]||M[f.id].th):null;f.hitDone=hd});shots=m.h.map(([k,x,y,l,o])=>({k,x,y,l,o:G.f[o]}));G.cine=m.q&&LEN[m.q[0]]?{k:m.q[0],t:m.q[1],a:G.f[m.q[2]],d:G.f[1-m.q[2]]}:null;[G.clock,G.flash,G.bars,G.cheer]=m.g;G.msg=m.m;G.toastT=m.o||[];G.bub=m.b||[];cam.sh=m.c[4];
  for(const[n,a]of m.e){if(n==='add')add(...a);else if(n==='ring')rings.push({x:a[0],y:a[1],l:0,m:12+a[2]*4,p:a[2],c:a[3],a:rnd(TAU)});else if(n.startsWith('A.')&&SFX.includes(n.slice(2)))A[n.slice(2)](...a)}}catch(e){console.warn('bad frame',e.message)}}
 function guestStep(){const S=NET.snap;G.time++;if(G.bolt>0)G.bolt-=.4;if(!S)return;G.f.forEach((f,i)=>{const[v,p]=S.f[i];for(const[k,j]of[['x',0],['y',1]])f[k]=Math.abs(v[j]-f[k])>220?v[j]:lerp(f[k],v[j],.5);PK.forEach((k,j)=>{f.p[k]=Math.abs(p[j]-f.p[k])>200?p[j]:lerp(f.p[k]??p[j],p[j],.62)});f.breath=Math.sin(G.time*.055+f.seed);clothTick(f)});const c=S.c;cam.x=lerp(cam.x,c[0],.4);cam.y=lerp(cam.y,c[1],.4);cam.z=lerp(cam.z,c[2],.4);cam.tilt=lerp(cam.tilt,c[3],.4);fxTick()}
-function tick(){if(NET.role==='guest'&&G.mode==='fight')guestStep();else{if(NET.role==='host'&&G.mode==='fight'&&(NET.away||document.hidden))return;step();if(NET.role==='host'&&G.mode==='fight'&&++NET.n%2===0&&NETQ)sendSnap()}}
+function tick(){if(NET.role==='guest'&&G.mode==='fight')guestStep();else{if(NET.role==='host'&&G.mode==='fight'&&(NET.away||document.hidden))return;step();if(NET.role==='host'&&G.mode==='fight'&&++NET.n%(NET.conn&&NET.conn.relay?3:2)===0&&NETQ)sendSnap()}}
 function drawNet(){if(!NET.role||G.mode!=='fight')return;const f=G.f[NET.role==='host'?0:1],q=ART[f.id];if(!G.bub[f.i]&&!G.cine){const x=X(f.x),y=Y(f.y-(q.th+q.sh+q.sole-q.neck[1]+112));txt('تو',x,y-16,24,'center','#ffd97a');g.fillStyle='#ffd97a';g.beginPath();g.moveTo(x-9,y);g.lineTo(x+9,y);g.lineTo(x,y+11);g.fill()}if(NET.away||performance.now()-NET.last>2500)txt('منتظر رفیقت...',W/2,H*.3,34,'center','#ffd97a')}
 
 /* ---------- loop ---------- */
